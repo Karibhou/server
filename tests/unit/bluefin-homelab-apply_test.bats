@@ -56,6 +56,7 @@ case \${args} in
     if grep -q '^kind: Deployment' "\${f}"; then echo "Deployment demo web"; fi
     exit 0 ;;
 *" rollout status "*) exit \${ROLLOUT_RC:-0} ;;
+*" delete "*) exit \${DELETE_RC:-0} ;;
 esac
 exit 0
 EOF
@@ -541,4 +542,53 @@ console_issue() {
     run_applier HOMELAB_MCP_READ_WRITE=no
     grep -q '^    read_only = true$' "${APPLIED}"/*-10-mcp.yaml
     ! ls "${APPLIED}"/*-21-client-read-write.yaml
+}
+
+monitoring_fixture() {
+    local dir rule
+    MANIFESTS="${BATS_TEST_TMPDIR}/manifests"
+    dir="${MANIFESTS}/70-kube-prometheus-stack"
+    mkdir -p "${dir}"
+    printf '%s\n' '70-kube-prometheus-stack off kubeadm,k0s' >"${MANIFESTS}/components"
+    MONITORING_MANIFEST="${dir}/10-kube-prometheus-stack.yaml"
+    for rule in "$@"; do
+        printf '%s\n' '---' 'apiVersion: monitoring.coreos.com/v1' 'kind: PrometheusRule' \
+            'metadata:' "  name: kube-prometheus-stack-k8s.rules.container-${rule}" \
+            '  namespace: monitoring'
+    done >"${MONITORING_MANIFEST}"
+    kubeadm_node
+}
+
+@test "monitoring retires the old rule after applying all four replacements" {
+    monitoring_fixture cpu-limits cpu-requests memory-limits memory-requests
+    run_applier HOMELAB_KUBE_PROMETHEUS_STACK=yes
+    [ "$status" -eq 0 ]
+    calls=$(grep -E ' apply | delete ' "${LOG}")
+    [[ "${calls}" == *" apply "*$'\n'*" -n monitoring delete prometheusrule.monitoring.coreos.com kube-prometheus-stack-k8s.rules.container-resource --ignore-not-found --wait=false" ]]
+}
+
+@test "monitoring keeps the old rule when the bundle still ships it or lacks replacements" {
+    monitoring_fixture cpu-limits cpu-requests memory-limits memory-requests resource
+    run_applier HOMELAB_KUBE_PROMETHEUS_STACK=yes
+    [ "$status" -eq 0 ]
+    ! grep -q ' delete ' "${LOG}"
+
+    monitoring_fixture cpu-limits cpu-requests memory-limits
+    run_applier HOMELAB_KUBE_PROMETHEUS_STACK=yes
+    [ "$status" -eq 0 ]
+    ! grep -q ' delete ' "${LOG}"
+}
+
+@test "monitoring keeps the old rule if applying the replacements fails" {
+    monitoring_fixture cpu-limits cpu-requests memory-limits memory-requests
+    run_applier HOMELAB_KUBE_PROMETHEUS_STACK=yes APPLY_RC=1
+    [ "$status" -eq 1 ]
+    ! grep -q ' delete ' "${LOG}"
+}
+
+@test "monitoring reports a cleanup failure so the service can retry" {
+    monitoring_fixture cpu-limits cpu-requests memory-limits memory-requests
+    run_applier HOMELAB_KUBE_PROMETHEUS_STACK=yes DELETE_RC=1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"could not retire the superseded container resource rule"* ]]
 }

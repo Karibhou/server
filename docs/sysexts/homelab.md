@@ -33,7 +33,7 @@ sudo updatectl enable --now homelab argo-workflows mcp kubestellar
 sudo systemd-sysext refresh
 ```
 
-`bluefin-homelab-apply.service` runs only when `/etc/bluefin/homelab.conf` exists and `HOMELAB_ROLE` is not `node`. It waits for Kubernetes (`kubelet` or `k0scontroller`), applies enabled components in order, skips unset inputs, retries failures, and never deletes existing resources.
+`bluefin-homelab-apply.service` runs only when `/etc/bluefin/homelab.conf` exists and `HOMELAB_ROLE` is not `node`. It waits for Kubernetes (`kubelet` or `k0scontroller`), applies enabled components in order, skips unset inputs, and retries failures. After applying the replacement monitoring rules, it removes the superseded container resource recording rule.
 
 ## Multi-Node Join Over mDNS
 

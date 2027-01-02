@@ -16,8 +16,8 @@
 # /etc/bluefin/homelab.conf (the unit's EnvironmentFile) selects components
 # (HOMELAB_<ID>=yes|no) and holds the site inputs that replace the
 # ${HOMELAB_*} placeholders. A file whose inputs are missing is skipped and
-# logged; a component whose operator files are missing is skipped. Nothing is
-# ever deleted, so every run is a no-op on a converged cluster.
+# logged; a component whose operator files are missing is skipped. A targeted
+# cleanup retires a superseded monitoring rule after its replacements apply.
 #
 # Exits 1 when a component failed to apply or roll out in time (the unit
 # retries); 0 otherwise, including on nodes that are not a control plane
@@ -381,6 +381,27 @@ apply_file() {
 			return 1
 		fi
 	done < <(k get -f "${rendered}" --no-headers -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name 2>/dev/null)
+	if [ "${COMPONENT}" = kube-prometheus-stack ] && [ "${file##*/}" = 10-kube-prometheus-stack.yaml ]; then
+		retire_container_resource_rule "${rendered}" || return 1
+	fi
+}
+
+# The chart split the legacy resource rule into four objects. Check the
+# rendered manifest so an older bundle or a skipped file cannot trigger cleanup.
+retire_container_resource_rule() {
+	local manifest=$1
+	local prefix=kube-prometheus-stack-k8s.rules.container resource
+	[ -f "${manifest}" ] || return 0
+	if grep -Fxq "  name: ${prefix}-resource" "${manifest}"; then
+		return 0
+	fi
+	for resource in cpu-limits cpu-requests memory-limits memory-requests; do
+		grep -Fxq "  name: ${prefix}-${resource}" "${manifest}" || return 0
+	done
+	if ! k -n monitoring delete prometheusrule.monitoring.coreos.com "${prefix}-resource" --ignore-not-found --wait=false; then
+		err "${COMPONENT}: could not retire the superseded container resource rule"
+		return 1
+	fi
 }
 
 apply_component() {
